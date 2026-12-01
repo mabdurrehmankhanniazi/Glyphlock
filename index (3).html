@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<!--
+  Glyphlock: encrypt text to someone's public key, in one self-contained HTML file.
+  No libraries, no network, nothing stored. Open the file in a browser and use the three tabs:
+    Keys    make a key pair (the private key is locked with a passphrase)
+    Encode  encrypt text to a public key
+    Decode  decrypt with your private key and passphrase
+  Layout of this file: 1 head (security policy) · 2 CSS · 3 HTML (the three tabs) · 4 JavaScript.
+  Crypto is the browser's own WebCrypto: ECDH P-384 + HKDF-SHA-256 + AES-256-GCM; the private key is locked with PBKDF2 + AES-256-GCM.
+  Keys and messages are shown as Chinese characters or as Base64 (easy to write down); both are always accepted as input.
+  Each starts with a label line (PUBLIC KEY, PRIVATE KEY or MESSAGE) so they can't be mixed up; the label is optional when pasting.
+  Not compatible with OpenPGP/GPG. It does not prove who wrote a message (no signatures).
+  Security policy: only this file's own script and style are allowed to run (by sha256 hash), and the page cannot connect anywhere.
+  After you edit the script or style text, the browser console reports the new hash: paste it into the policy below.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Yx7StjQTHmecFyPiQnFED8ZaLGt88Q1E3B5NcnCrsxM='; style-src 'sha256-VyeroV8hFwXyFmQkDh2tOkpWSpEzIxGqBvHGGsW1ebA='; img-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Encrypt and decrypt text with public keys, in your browser. No libraries, no network, nothing stored.">
+<meta name="theme-color" content="#f2faf4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#050a07" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050a07'/%3E%3Cpath d='M8 10l7 6-7 6M17 23h8' fill='none' stroke='%2339ff7a' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<title>Glyphlock</title>
+<style>
+/* Colours: light by default, dark follows the system */
+:root{color-scheme:light dark;--bg:#f2faf4;--box:#fff;--ink:#0b2a16;--mute:#47684f;--line:#b4d3bd;--acc:#0a7a35;--on:#fff;--err:#b3261e;
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#050a07;--box:#0a140d;--ink:#c8f7d4;--mute:#7db08f;--line:#1c3a26;--acc:#39ff7a;--on:#04120a;--err:#ff6b6b}}
+/* Page and layout: text grows a little on large screens; side padding clears phone notches in landscape */
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px);-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:clamp(15px,.85rem + .25vw,17px)/1.55 ui-monospace,"SF Mono","Cascadia Code",Consolas,Menlo,monospace}
+main{max-width:38rem;margin:0 auto;padding:clamp(1.25rem,4vw,2.5rem) max(1.1rem,env(safe-area-inset-right)) 3rem max(1.1rem,env(safe-area-inset-left))}
+h1{font-size:clamp(1.6rem,1.3rem + 1.5vw,2.2rem);line-height:1.2;letter-spacing:-.02em;margin:0 0 1.2rem}
+h1::after{content:"_";content:"_" / "";color:var(--acc);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){h1::after{animation:none}}
+::selection{background:var(--acc);color:var(--on)}
+input,textarea{caret-color:var(--acc)}
+/* Each tab is a card: raised surface, fields sit inside it on the page colour */
+section{background:var(--box);border:1px solid var(--line);border-radius:10px;padding:clamp(.8rem,3.5vw,1.25rem)}
+section>:first-child{margin-top:0}
+/* Tabs and buttons */
+.tabs{display:flex;gap:.4rem;margin-bottom:1rem}
+.tabs button{flex:1}
+button,input,select,textarea{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:6px;background:var(--bg);transition:border-color .15s,box-shadow .15s}
+button{padding:.5rem 1rem;cursor:pointer}
+@media (hover:hover){button:hover:not(:disabled){border-color:var(--acc)}}
+button:disabled{opacity:.6;cursor:wait}
+.tabs [aria-selected="true"],button.main{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:700}
+@media (hover:hover){button.main:hover:not(:disabled){filter:brightness(1.12)}}
+button:active:not(:disabled){transform:translateY(1px)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline-offset:0;box-shadow:0 0 0 4px color-mix(in srgb,var(--acc) 18%,transparent)}
+/* Fields and messages */
+label{display:block;font-weight:600;margin:1.1rem 0 .35rem}
+label::before{content:"> ";content:"> " / "";color:var(--acc)}
+textarea,input{width:100%;padding:.7rem .8rem}
+textarea{display:block;min-height:7rem;resize:vertical}
+textarea.s{min-height:4.5rem}
+textarea[readonly]{background:transparent;border-style:dashed;field-sizing:content;max-height:20rem}   /* grows to fit where supported */
+select{padding:.5rem .6rem}
+.row{display:flex;gap:.6rem;align-items:center;margin-top:.6rem;flex-wrap:wrap}
+.row.flush{margin-top:0}
+.row.fmt{margin:0 0 1.2rem}
+.fmt label{margin:0}
+.row input,.row select{flex:1;min-width:min(9rem,100%);width:auto}
+.msg{color:var(--mute);font-size:.9rem;margin:.5rem 0 0}
+.msg.err{color:var(--err)}
+/* Touch screens: bigger targets, 16px text so iOS does not zoom */
+@media (pointer:coarse){button,input,select{min-height:44px}input,select,textarea{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+  <!-- Warning shown only if the script cannot run (hidden by the last line of the script) -->
+  <p class="msg err" id="boot">This page needs JavaScript and an up-to-date browser (Chrome, Firefox or Safari).</p>
+  <h1>Glyphlock</h1>
+  <div class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" role="tab" id="t-keys" aria-selected="true" aria-controls="p-keys">Keys</button>
+    <button type="button" role="tab" id="t-enc" aria-selected="false" aria-controls="p-enc" tabindex="-1">Encode</button>
+    <button type="button" role="tab" id="t-dec" aria-selected="false" aria-controls="p-dec" tabindex="-1">Decode</button>
+  </div>
+  <!-- Format of keys and messages that the page shows (pasting either format always works) -->
+  <div class="row fmt"><label for="fmt">Show keys and messages as</label>
+    <select id="fmt" autocomplete="off"><option value="cjk">Chinese characters</option><option value="b64">Base64 (easy to write down)</option></select></div>
+
+  <!-- Keys tab: make a key pair, copy both keys -->
+  <section id="p-keys" role="tabpanel" aria-labelledby="t-keys">
+    <p class="msg">Nothing is saved on this page, and a lost passphrase can’t be recovered. Copy both keys before you leave.</p>
+    <label for="pw">Passphrase (6 random words work well)</label>
+    <div class="row flush"><input id="pw" type="password" autocomplete="new-password"><button type="button" data-show="pw pw2">Show</button></div>
+    <label for="pw2">Repeat passphrase</label>
+    <input id="pw2" type="password" autocomplete="new-password">
+    <div class="row"><button type="button" class="main" id="gen">Create keys</button></div>
+    <p class="msg" role="status"></p>
+    <label for="pub">Public key (share this)</label>
+    <textarea id="pub" class="s" readonly></textarea>
+    <div class="row"><button type="button" data-copy="pub">Copy public key</button></div>
+    <p class="msg" role="status"></p>
+    <label for="priv">Private key (locked, keep this)</label>
+    <textarea id="priv" class="s" readonly></textarea>
+    <div class="row"><button type="button" data-copy="priv">Copy private key</button></div>
+    <p class="msg" role="status"></p>
+  </section>
+
+  <!-- Encode tab: recipient's public key + text in, encrypted text out -->
+  <section id="p-enc" role="tabpanel" aria-labelledby="t-enc" hidden>
+    <label for="to">Recipient’s public key</label>
+    <textarea id="to" class="s"></textarea>
+    <label for="txt">Text to encode</label>
+    <textarea id="txt"></textarea>
+    <div class="row"><button type="button" class="main" id="go">Encode</button></div>
+    <p class="msg" role="status"></p>
+    <label for="enc">Encrypted text</label>
+    <textarea id="enc" readonly></textarea>
+    <div class="row"><button type="button" data-copy="enc">Copy result</button></div>
+    <p class="msg" role="status"></p>
+  </section>
+
+  <!-- Decode tab: encrypted text + your private key + passphrase in, original text out -->
+  <section id="p-dec" role="tabpanel" aria-labelledby="t-dec" hidden>
+    <label for="ct">Encrypted text</label>
+    <textarea id="ct"></textarea>
+    <label for="mine">Your private key (locked)</label>
+    <textarea id="mine" class="s"></textarea>
+    <label for="pwd">Passphrase</label>
+    <div class="row flush"><input id="pwd" type="password" autocomplete="current-password"><button type="button" data-show="pwd">Show</button></div>
+    <div class="row"><button type="button" class="main" id="open">Decode</button></div>
+    <p class="msg" role="status"></p>
+    <p class="msg">Decoding doesn’t prove who sent the text. Confirm that with the sender another way.</p>
+    <label for="plain">Original text</label>
+    <textarea id="plain" readonly></textarea>
+    <div class="row"><button type="button" data-copy="plain">Copy result</button></div>
+    <p class="msg" role="status"></p>
+  </section>
+</main>
+
+<script>
+"use strict";
+/* Glyphlock script. Sections: 1 Constants · 2 Helpers · 3 Text codec · 4 Compression · 5 Crypto (keys, encode, decode) · 6 Page (buttons, tabs, copy).
+   No custom maths. Nothing is stored, sent or written as HTML: page text is only ever set with .value or .textContent. */
+
+/* ---------- 1. Constants ---------- */
+const $ = id => document.getElementById(id);
+const te = new TextEncoder(), td = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+const CURVE = {name: "ECDH", namedCurve: "P-384"};
+const VER = 5, PUB = 97, SALT = 16, IV = 12, TAG = 16, MAX_BYTES = 100000, MAX_CHARS = 200000, ROUNDS = 600000;
+const LABEL = te.encode("glyphlock");   // binds every message key to this format
+class Oops extends Error {}   // the only errors whose text is shown; anything else becomes a generic message
+const FAIL = "Couldn’t decode. Check the encrypted text, your private key and your passphrase.";
+
+/* ---------- 2. Helpers: passphrase rules, base64url, bytes, random, WebCrypto handle ---------- */
+const norm = pw => pw.normalize("NFKC").trim();   // phone keyboards add stray spaces; width and accent variants are folded
+/* Passphrase strength: a rough floor against lazy choices, not proof of a strong one. Used only when creating keys; Decode never calls it, so old keys always unlock.
+   Estimate: spaces dropped; very common words and keyboard rows removed; repeats collapsed (aaaa, abab, passwordpassword); then each remaining character costs bits:
+   2 for a letter, 3 for a capital or digit, 4 for a symbol, an emoji or a Chinese, Japanese or Korean character; the 3rd character of a run (1234, abcd, qwer) or more costs 0.
+   Under 60 bits is "weak": 60 bits is about 30 letters (six random words) or 15 CJK characters. At 600,000 rounds one CPU core tries about 10 guesses a second (measured); a GPU is very roughly 10^3 to 10^4 times faster (outside figure, not measured), so 2^60 guesses is hundreds of thousands of GPU-years.
+   It cannot know: whether words are random or chosen (a quote, a name, a date or a sentence counts like random words), personal facts, or leaked passwords beyond the short list below.
+   It under-counts random strings and short words, so a short random mix or five short words can be refused; add length. About 0.5 KB of data. */
+const FRAG = /password|passw0rd|p@ssw0rd|p@ssword|passwort|motdepasse|contrasena|contraseña|wachtwoord|senha|пароль|密码|密碼|パスワード|비밀번호|letmein|welcome|iloveyou|trustno1|changeme|abc123|admin|login|secret|monkey|dragon|master|sunshine|princess|football|baseball|superman|helloworld|thequickbrown|correcthorse/giu;
+const ROWS = "qwertyuiop qwertzuiop azertyuiop asdfghjkl qsdfghjklm zxcvbnm yxcvbnm wxcvbn 1234567890";   // keyboard rows (US, German, French); the spaces keep pairs from spanning two rows
+const near = (a, b) => Math.abs(a.codePointAt() - b.codePointAt()) === 1 || ROWS.includes(a.toLowerCase() + b.toLowerCase()) || ROWS.includes(b.toLowerCase() + a.toLowerCase());   // neighbours: next code point or next key
+const cost = c => /[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Hang}]/u.test(c) ? 4 : /[\p{Ll}\p{Lo}\p{M}]/u.test(c) ? 2 : /[\p{Lu}\p{N}]/u.test(c) ? 3 : 4;
+const bits = pw => { const s = [...pw.slice(0, 256).replace(/[\s\p{Cf}]/gu, "").replace(FRAG, "").replace(/(.+?)\1+/gu, "$1")];   // only the first 256 characters are looked at, which keeps the check fast
+  return s.reduce((n, c, i) => n + (i > 1 && near(s[i - 2], s[i - 1]) && near(s[i - 1], c) ? 0 : cost(c)), 0); };
+const weak = pw => bits(pw) < 60;
+const b64 = u => { let t = ""; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };   // base64url without padding: the Base64 format, and WebCrypto’s JWK format
+const unb64 = s => { s = s.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(s + "=".repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0)); };
+const BAD = "This isn’t text from this page, or it’s damaged.";
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a){ o.set(x, p); p += x.length; } return o; };
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const gcm = (iv, kind, h = VER) => ({name: "AES-GCM", iv, additionalData: new Uint8Array([h, kind]), tagLength: 128});   // kind 1 = locked key, 2 = message
+const S = crypto.subtle;
+
+/* ---------- 3. Text codec: bytes <-> text. Chinese characters (14 bits each, U+4E00 to U+8DFF; 7 bytes = 4 characters) or Base64. Input accepts both. ---------- */
+const BASE = 0x4E00;
+const render = (b, f, label = "") => (label && label + "\n") + (f === "b64" ? b64(b).match(/.{1,24}/g).map(l => l.match(/.{1,4}/g).join(" ")).join("\n") : toText(b));   // f: "b64" or anything else = Chinese characters. Base64 comes in lines of 6 groups of 4 so it is easy to copy by hand
+const KIND_RE = /^[\s\p{Cf}]*(PUBLIC KEY|PRIVATE KEY|MESSAGE)[\s\p{Cf}:]*/iu;   // optional label at the start of a pasted key or message (real text never starts like this: it begins with B or a Chinese character)
+const kindOf = t => { const m = t.match(KIND_RE); return m && m[1].toUpperCase(); };
+function toText(b){
+  const p = new Uint8Array(b.length + 7 - b.length % 7); p.set(b); p[b.length] = 1;   // padding: a 1 byte, then zeros, up to a multiple of 7
+  let s = "", acc = 0, n = 0;
+  for (const x of p){ acc = acc << 8 | x; n += 8; while (n >= 14){ n -= 14; s += String.fromCharCode(BASE + (acc >> n)); acc &= (1 << n) - 1; } }
+  return s;
+}
+function toBytes(s){
+  s = s.replace(KIND_RE, "").replace(/[\s\p{Cf}]/gu, "");   // spaces and invisible characters picked up when copying
+  if (!s.length || s.length > MAX_CHARS) throw new Oops(BAD);
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(s)){   // Base64, either alphabet, padding optional (Chinese characters can never look like this)
+    const t = s.replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+    let b; try{ b = unb64(t); } catch(e){ throw new Oops(BAD); }
+    if (b64(b) !== t) throw new Oops(BAD);   // only one spelling per message
+    return b;
+  }
+  if (s.length % 4) throw new Oops(BAD);
+  const out = new Uint8Array(s.length / 4 * 7); let acc = 0, n = 0, k = 0;
+  for (let i = 0; i < s.length; i++){
+    const v = s.charCodeAt(i) - BASE;
+    if (v < 0 || v > 0x3FFF) throw new Oops(BAD);
+    acc = acc << 14 | v; n += 14;
+    while (n >= 8){ n -= 8; out[k++] = acc >> n; acc &= (1 << n) - 1; }
+  }
+  let e = out.length; while (e > 0 && out[e - 1] === 0) e--;
+  if (e === 0 || out[e - 1] !== 1 || out.length - e > 6) throw new Oops(BAD);
+  return out.slice(0, e - 1);
+}
+
+/* ---------- 4. Compression: the browser’s built-in deflate, used only when it is smaller and proven to round-trip ----------
+   Header byte of a message: 5 = stored as is, 6 = deflated. It is also part of the GCM additional data, so it can’t be changed. */
+async function stream(tf, bytes, limit){   // run bytes through a compressor; stop the moment the output passes limit (this also stops decompression bombs)
+  const r = new Blob([bytes]).stream().pipeThrough(tf).getReader(), parts = []; let n = 0;
+  for (;;){
+    const {done, value} = await r.read(); if (done) break;
+    n += value.length;
+    if (n > limit){ try{ await r.cancel(); } catch(e){} throw new Error("too big"); }
+    parts.push(value);
+  }
+  return cat(...parts);
+}
+const canZip = () => { try{ new DecompressionStream("deflate-raw"); return true; } catch(e){ return false; } };
+const NOZIP = new Oops("This message is compressed and this browser can’t unpack it. Open it in an up-to-date browser.");
+const inflate = b => stream(new DecompressionStream("deflate-raw"), b, MAX_BYTES);
+async function pack(bytes){   // {h, data}: the smallest safe form of bytes
+  try{
+    const z = await stream(new CompressionStream("deflate-raw"), bytes, bytes.length - 1), back = await inflate(z);
+    if (back.length === bytes.length && back.every((v, i) => v === bytes[i])) return {h: 6, data: z};
+  } catch(e){}   // too big, not smaller, or no compressor in this browser: store as is
+  return {h: 5, data: bytes};
+}
+/* ---------- 5. Crypto: key locking, message keys, key pairs, encode, decode ---------- */
+// Private-key lock: passphrase -> AES key
+async function pwKey(pw, salt){
+  const base = await S.importKey("raw", te.encode(norm(pw)), "PBKDF2", false, ["deriveKey"]);
+  return S.deriveKey({name: "PBKDF2", hash: "SHA-256", salt, iterations: ROUNDS}, base, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+}
+// Message key: from the shared secret, bound to both public keys
+async function msgKey(secret, epk, rpub){   // the one-time key and the recipient’s public key are both bound into the message key
+  const base = await S.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
+  return S.deriveKey({name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: cat(LABEL, epk, rpub)}, base, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+}
+// Public-key helpers: parsing and checking a pasted public key
+function readPub(text){
+  const b = toBytes(text);
+  if (b.length !== PUB || b[0] !== 4) throw new Oops("That isn’t a public key from this page.");
+  return b;
+}
+const isPub = t => { try{ readPub(t); return true; } catch(e){ return false; } };
+// Key pair: public key + private key locked with the passphrase
+async function makeKeys(pw, f){
+  const kp = await S.generateKey(CURVE, true, ["deriveBits"]);
+  const pub = new Uint8Array(await S.exportKey("raw", kp.publicKey)), d = unb64((await S.exportKey("jwk", kp.privateKey)).d);
+  if (pub.length !== PUB || d.length !== 48) throw new Oops("Could not create keys. Try again.");
+  const secret = cat(pub, d), salt = rnd(SALT), iv = rnd(IV);   // the locked private key holds the public key and the secret number d
+  const ct = new Uint8Array(await S.encrypt(gcm(iv, 1), await pwKey(pw, salt), secret)); secret.fill(0); d.fill(0);
+  return {pub: render(pub, f, "PUBLIC KEY"), priv: render(cat([VER], salt, iv, ct), f, "PRIVATE KEY")};
+}
+// Encode: text -> encrypted text for a public key
+async function encrypt(text, pubText, f){
+  const rpub = readPub(pubText), bytes = te.encode(text);
+  if (td.decode(bytes) !== text) throw new Oops("The text contains a broken character (half of an emoji). Remove it and try again.");
+  if (bytes.length > MAX_BYTES) throw new Oops("That text is too long (the limit is 100,000 bytes).");
+  let rk; try{ rk = await S.importKey("raw", rpub, CURVE, false, []); } catch(e){ throw new Oops("That isn’t a valid public key."); }
+  const eph = await S.generateKey(CURVE, false, ["deriveBits"]), epk = new Uint8Array(await S.exportKey("raw", eph.publicKey));
+  const key = await msgKey(await S.deriveBits({name: "ECDH", public: rk}, eph.privateKey, 384), epk, rpub), iv = rnd(IV);
+  const {h, data} = await pack(bytes);
+  return {text: render(cat([h], epk, iv, new Uint8Array(await S.encrypt(gcm(iv, 2, h), key, data))), f, "MESSAGE")};
+}
+// Decode: encrypted text + locked private key + passphrase -> text (every failure gives the same message)
+async function decrypt(ct, priv, pw){
+  try{
+    const m = toBytes(ct), k = toBytes(priv);
+    if ((m[0] !== 5 && m[0] !== 6) || m.length < 1 + PUB + IV + TAG || k[0] !== VER || k.length !== 1 + SALT + IV + PUB + 48 + TAG) throw 0;
+    const secret = new Uint8Array(await S.decrypt(gcm(k.slice(1 + SALT, 1 + SALT + IV), 1), await pwKey(pw, k.slice(1, 1 + SALT)), k.slice(1 + SALT + IV)));
+    if (secret[0] !== 4) throw 0;
+    const rpub = secret.slice(0, PUB), jwk = {kty: "EC", crv: "P-384", x: b64(rpub.slice(1, 49)), y: b64(rpub.slice(49)), d: b64(secret.slice(PUB)), ext: false};
+    secret.fill(0);
+    const sk = await S.importKey("jwk", jwk, CURVE, false, ["deriveBits"]);   // not extractable: the page can never read it back out
+    const epk = m.slice(1, 1 + PUB), ek = await S.importKey("raw", epk, CURVE, false, []);
+    const key = await msgKey(await S.deriveBits({name: "ECDH", public: ek}, sk, 384), epk, rpub);
+    const plain = new Uint8Array(await S.decrypt(gcm(m.slice(1 + PUB, 1 + PUB + IV), 2, m[0]), key, m.slice(1 + PUB + IV)));
+    if (plain.length > MAX_BYTES) throw 0;
+    if (m[0] === 6 && !canZip()) throw NOZIP;   // only after the message has been verified, so this says nothing an outsider could use
+    return td.decode(m[0] === 6 ? await inflate(plain) : plain);
+  } catch(e){ throw e === NOZIP ? e : new Oops(FAIL); }   // one message for every failure, so it reveals nothing about why
+}
+
+/* ---------- 6. Page: wiring the buttons, tabs and fields to the functions above ---------- */
+// Helpers: status line, clearing fields, running one button's work
+let held = false;   // true once the "that is a key" warning has been shown for the text in the box; any edit or tab switch sets it back
+const ours = t => { try{ const b = toBytes(t); return b.length === PUB ? b[0] === 4 : (b[0] === 5 || b[0] === 6) && b.length >= 1 + PUB + IV + TAG; } catch(e){ return false; } };   // a key or message made by this page, labelled or not (a private key or message starts with 5 or 6, a public key with 4)
+let todo = new Set();   // the keys on screen that have not been copied yet
+const warn = e => { e.preventDefault(); e.returnValue = ""; };   // asks the browser to confirm before the page is left (iOS Safari largely ignores this)
+const copied = id => { todo.delete(id); if (!todo.size) window.removeEventListener("beforeunload", warn); };   // the prompt exists only while a key is uncopied, so the page can still be cached for back/forward
+const want = (t, kind) => { const k = kindOf(t); if (k && k !== kind) throw new Oops("That text is labelled " + k + ", but this box needs a " + kind + "."); };   // wrong box, caught by its label
+const say = (m, t, err) => { m.textContent = t; m.className = "msg" + (err ? " err" : ""); };
+const wipe = (...ids) => ids.forEach(i => { $(i).value = ""; $(i).type = "password"; document.querySelectorAll("[data-show~=" + i + "]").forEach(b => b.textContent = "Show"); });
+async function run(btn, fn){
+  const st = btn.closest("section").querySelector("[role=status]"), all = document.querySelectorAll("button");
+  all.forEach(b => b.disabled = true); say(st, "Working…");
+  try{
+    if (!window.crypto || !crypto.subtle) throw new Oops("This browser can’t run encryption here. Use an up-to-date browser, and open this page from a file or an https address.");
+    await new Promise(r => setTimeout(r, 40));   // let "Working…" paint before the heavy step
+    say(st, (await fn()) || "");
+  } catch(e){ say(st, e instanceof Oops ? e.message : "Something went wrong. Try again.", true); }
+  finally { all.forEach(b => b.disabled = false); btn.focus(); }
+}
+
+// Buttons: Create keys, Encode, Decode
+$("gen").onclick = e => run(e.currentTarget, async () => {
+  const pw = norm($("pw").value);
+  if (weak(pw)) throw new Oops("That passphrase is too easy to guess. Repeats (aaaa), runs (1234, abcd, qwerty) and common words count for little. Use six random, unrelated words, or a longer random string.");
+  if (pw !== norm($("pw2").value)) throw new Oops("The two passphrases don’t match.");
+  const k = await makeKeys(pw, $("fmt").value);
+  const good = await decrypt((await encrypt("ok", k.pub)).text, k.priv, pw).then(t => t === "ok", () => false);   // self-test: the new keys must open a message before they are shown
+  if (!good) throw new Oops("The new keys failed their self-test, so they were not shown. Try again.");
+  $("pub").value = k.pub; $("priv").value = k.priv;
+  todo = new Set(["pub", "priv"]); window.addEventListener("beforeunload", warn);   // new pair: neither key is copied yet
+  wipe("pw", "pw2");
+  return "Keys created.";
+});
+$("go").onclick = e => run(e.currentTarget, async () => {
+  const to = $("to").value, txt = $("txt").value; $("enc").value = "";
+  if (!to.trim()) throw new Oops("Paste the recipient’s public key first.");
+  want(to, "PUBLIC KEY");
+  if (!txt) throw new Oops("Type the text to encode first.");
+  if (!held && ours(txt)){ held = true; throw new Oops("That text is a key or an encrypted message from this page, not ordinary text. Encode it only if you mean to (for a backup): press Encode again. To cancel, change the text."); }
+  const r = await encrypt(txt, to, $("fmt").value); $("enc").value = r.text;
+  return "Encoded.";
+});
+$("open").onclick = e => run(e.currentTarget, async () => {
+  const ct = $("ct").value, mine = $("mine").value, pw = $("pwd").value; $("plain").value = "";
+  if (!ct.trim()) throw new Oops("Paste the encrypted text first.");
+  if (!mine.trim()) throw new Oops("Paste your private key first.");
+  if (!pw) throw new Oops("Type your passphrase first.");
+  want(ct, "MESSAGE"); want(mine, "PRIVATE KEY");
+  if (isPub(ct) || isPub(mine)) throw new Oops("That is a public key. Decoding needs the encrypted text and your own private key.");
+  $("plain").value = await decrypt(ct, mine, pw); wipe("pwd"); return "Decoded.";   // cleared on success; after a failure it stays, so only the wrong part needs fixing
+});
+
+// Tabs (click, or arrow keys, Home and End), Show/Hide passphrase, Copy
+const TABS = ["keys", "enc", "dec"];
+function show(name){
+  if (name !== "dec"){ $("plain").value = ""; wipe("pwd"); }   // decoded text and passphrase do not stay behind when you leave the tab (cleared before the tab is hidden)
+  TABS.forEach(n => { const on = n === name, t = $("t-" + n); $("p-" + n).hidden = !on; t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1; });
+  held = false;
+}
+TABS.forEach((n, i) => { const t = $("t-" + n); t.onclick = () => show(n);
+  t.onkeydown = e => { const j = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1}[e.key]; if (j === undefined) return; e.preventDefault(); const m = TABS[(j + TABS.length) % TABS.length]; show(m); $("t-" + m).focus(); }; });
+document.querySelectorAll("[data-show]").forEach(b => b.onclick = () => {
+  const ids = b.dataset.show.split(" "), hide = $(ids[0]).type === "password";
+  ids.forEach(i => $(i).type = hide ? "text" : "password"); b.textContent = hide ? "Hide" : "Show";
+});
+document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
+  const el = $(b.dataset.copy), m = b.closest(".row").nextElementSibling; if (!el.value) return say(m, "Nothing to copy yet.", true);
+  try{ await navigator.clipboard.writeText(el.value); say(m, "Copied."); copied(b.dataset.copy); } catch(e){ el.focus(); el.select(); el.setSelectionRange(0, el.value.length); say(m, "Press Ctrl+C or long-press to copy."); }
+});
+// A key copied by hand (the fallback above, or select-all and copy) also counts, but only when the whole key was selected
+["pub", "priv"].forEach(i => $(i).addEventListener("copy", () => { const el = $(i); if (el.selectionStart === 0 && el.selectionEnd === el.value.length) copied(i); }));
+// Fields: switch the format of what is on screen, clear stale results, keyboard settings
+$("fmt").onchange = () => [["pub", "PUBLIC KEY"], ["priv", "PRIVATE KEY"], ["enc", "MESSAGE"]].forEach(([i, l]) => { const v = $(i).value; if (v) $(i).value = render(toBytes(v), $("fmt").value, l); });
+[["to", "enc"], ["txt", "enc"], ["ct", "plain"], ["mine", "plain"]].forEach(([i, o]) => $(i).addEventListener("input", () => { $(o).value = ""; held = false; }));
+document.querySelectorAll("textarea,input").forEach(el => { el.setAttribute("autocapitalize", "off"); el.setAttribute("autocorrect", "off"); el.setAttribute("spellcheck", "false"); if (el.tagName === "TEXTAREA") el.setAttribute("autocomplete", "off"); });
+// Passphrase does not stay in the field when the page is hidden or left (switching apps, locking the screen, closing)
+document.addEventListener("visibilitychange", () => { if (document.hidden) wipe("pwd"); });
+window.addEventListener("pagehide", () => wipe("pwd"));
+// Start-up done
+$("boot").hidden = true;   // last line on purpose: if anything above failed to run, the warning stays visible
+</script>
+</body>
+</html>
