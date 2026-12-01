@@ -16,7 +16,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Yx7StjQTHmecFyPiQnFED8ZaLGt88Q1E3B5NcnCrsxM='; style-src 'sha256-VyeroV8hFwXyFmQkDh2tOkpWSpEzIxGqBvHGGsW1ebA='; img-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UGLUTAZqSt1GjjF8wozO2WRxBgcm9Pj3ndz1GT4V3nc='; style-src 'sha256-XWfdmLEsnLHg6abnRaxcGVK0AICB22ICQpVf7J7IMTM='; img-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Encrypt and decrypt text with public keys, in your browser. No libraries, no network, nothing stored.">
@@ -70,6 +70,11 @@ select{padding:.5rem .6rem}
 .row input,.row select{flex:1;min-width:min(9rem,100%);width:auto}
 .msg{color:var(--mute);font-size:.9rem;margin:.5rem 0 0}
 .msg.err{color:var(--err)}
+.rules{list-style:none;margin:.7rem 0 0;padding:0;font-size:.85rem;color:var(--mute)}
+.rules li{transition:color .25s}
+.rules li::before{content:"✗ ";content:"✗ " / "Not met: ";color:var(--err)}
+.rules li.ok{color:var(--ink)}
+.rules li.ok::before{content:"✓ ";content:"✓ " / "Met: ";color:var(--acc)}
 /* Touch screens: bigger targets, 16px text so iOS does not zoom */
 @media (pointer:coarse){button,input,select{min-height:44px}input,select,textarea{font-size:16px}}
 </style>
@@ -91,8 +96,15 @@ select{padding:.5rem .6rem}
   <!-- Keys tab: make a key pair, copy both keys -->
   <section id="p-keys" role="tabpanel" aria-labelledby="t-keys">
     <p class="msg">Nothing is saved on this page, and a lost passphrase can’t be recovered. Copy both keys before you leave.</p>
-    <label for="pw">Passphrase (6 random words work well)</label>
-    <div class="row flush"><input id="pw" type="password" autocomplete="new-password"><button type="button" data-show="pw pw2">Show</button></div>
+    <label for="pw">Passphrase</label>
+    <div class="row flush"><input id="pw" type="password" autocomplete="new-password" aria-describedby="rules"><button type="button" data-show="pw pw2">Show</button></div>
+    <ul class="rules" id="rules">
+      <li data-rule="len">At least 14 characters</li>
+      <li data-rule="lower">A lowercase letter</li>
+      <li data-rule="upper">An uppercase letter</li>
+      <li data-rule="digit">A number</li>
+      <li data-rule="symbol">A symbol, such as ! ? # or a space</li>
+    </ul>
     <label for="pw2">Repeat passphrase</label>
     <input id="pw2" type="password" autocomplete="new-password">
     <div class="row"><button type="button" class="main" id="gen">Create keys</button></div>
@@ -155,19 +167,16 @@ const FAIL = "Couldn’t decode. Check the encrypted text, your private key and 
 
 /* ---------- 2. Helpers: passphrase rules, base64url, bytes, random, WebCrypto handle ---------- */
 const norm = pw => pw.normalize("NFKC").trim();   // phone keyboards add stray spaces; width and accent variants are folded
-/* Passphrase strength: a rough floor against lazy choices, not proof of a strong one. Used only when creating keys; Decode never calls it, so old keys always unlock.
-   Estimate: spaces dropped; very common words and keyboard rows removed; repeats collapsed (aaaa, abab, passwordpassword); then each remaining character costs bits:
-   2 for a letter, 3 for a capital or digit, 4 for a symbol, an emoji or a Chinese, Japanese or Korean character; the 3rd character of a run (1234, abcd, qwer) or more costs 0.
-   Under 60 bits is "weak": 60 bits is about 30 letters (six random words) or 15 CJK characters. At 600,000 rounds one CPU core tries about 10 guesses a second (measured); a GPU is very roughly 10^3 to 10^4 times faster (outside figure, not measured), so 2^60 guesses is hundreds of thousands of GPU-years.
-   It cannot know: whether words are random or chosen (a quote, a name, a date or a sentence counts like random words), personal facts, or leaked passwords beyond the short list below.
-   It under-counts random strings and short words, so a short random mix or five short words can be refused; add length. About 0.5 KB of data. */
-const FRAG = /password|passw0rd|p@ssw0rd|p@ssword|passwort|motdepasse|contrasena|contraseña|wachtwoord|senha|пароль|密码|密碼|パスワード|비밀번호|letmein|welcome|iloveyou|trustno1|changeme|abc123|admin|login|secret|monkey|dragon|master|sunshine|princess|football|baseball|superman|helloworld|thequickbrown|correcthorse/giu;
-const ROWS = "qwertyuiop qwertzuiop azertyuiop asdfghjkl qsdfghjklm zxcvbnm yxcvbnm wxcvbn 1234567890";   // keyboard rows (US, German, French); the spaces keep pairs from spanning two rows
-const near = (a, b) => Math.abs(a.codePointAt() - b.codePointAt()) === 1 || ROWS.includes(a.toLowerCase() + b.toLowerCase()) || ROWS.includes(b.toLowerCase() + a.toLowerCase());   // neighbours: next code point or next key
-const cost = c => /[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Hang}]/u.test(c) ? 4 : /[\p{Ll}\p{Lo}\p{M}]/u.test(c) ? 2 : /[\p{Lu}\p{N}]/u.test(c) ? 3 : 4;
-const bits = pw => { const s = [...pw.slice(0, 256).replace(/[\s\p{Cf}]/gu, "").replace(FRAG, "").replace(/(.+?)\1+/gu, "$1")];   // only the first 256 characters are looked at, which keeps the check fast
-  return s.reduce((n, c, i) => n + (i > 1 && near(s[i - 2], s[i - 1]) && near(s[i - 1], c) ? 0 : cost(c)), 0); };
-const weak = pw => bits(pw) < 60;
+/* Passphrase rules, shown as a live checklist on the Keys tab. Used only when creating keys; Decode never calls them, so any key can always be unlocked. */
+const RULES = {
+  len: p => p.length >= 14,
+  lower: p => /[a-z]/.test(p),
+  upper: p => /[A-Z]/.test(p),
+  digit: p => /[0-9]/.test(p),
+  symbol: p => /[^A-Za-z0-9]/.test(p)
+};
+const checkPassword = p => Object.keys(RULES).every(k => RULES[k](p));
+const updateRules = () => { const p = norm($("pw").value); document.querySelectorAll("#rules li").forEach(li => li.classList.toggle("ok", RULES[li.dataset.rule](p))); };
 const b64 = u => { let t = ""; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };   // base64url without padding: the Base64 format, and WebCrypto’s JWK format
 const unb64 = s => { s = s.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(s + "=".repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0)); };
 const BAD = "This isn’t text from this page, or it’s damaged.";
@@ -312,14 +321,14 @@ async function run(btn, fn){
 // Buttons: Create keys, Encode, Decode
 $("gen").onclick = e => run(e.currentTarget, async () => {
   const pw = norm($("pw").value);
-  if (weak(pw)) throw new Oops("That passphrase is too easy to guess. Repeats (aaaa), runs (1234, abcd, qwerty) and common words count for little. Use six random, unrelated words, or a longer random string.");
+  if (!checkPassword(pw)) throw new Oops("That passphrase is too weak. Meet every item in the checklist above.");
   if (pw !== norm($("pw2").value)) throw new Oops("The two passphrases don’t match.");
   const k = await makeKeys(pw, $("fmt").value);
   const good = await decrypt((await encrypt("ok", k.pub)).text, k.priv, pw).then(t => t === "ok", () => false);   // self-test: the new keys must open a message before they are shown
   if (!good) throw new Oops("The new keys failed their self-test, so they were not shown. Try again.");
   $("pub").value = k.pub; $("priv").value = k.priv;
   todo = new Set(["pub", "priv"]); window.addEventListener("beforeunload", warn);   // new pair: neither key is copied yet
-  wipe("pw", "pw2");
+  wipe("pw", "pw2"); updateRules();
   return "Keys created.";
 });
 $("go").onclick = e => run(e.currentTarget, async () => {
@@ -367,6 +376,7 @@ document.querySelectorAll("textarea,input").forEach(el => { el.setAttribute("aut
 // Passphrase does not stay in the field when the page is hidden or left (switching apps, locking the screen, closing)
 document.addEventListener("visibilitychange", () => { if (document.hidden) wipe("pwd"); });
 window.addEventListener("pagehide", () => wipe("pwd"));
+$("pw").addEventListener("input", updateRules); updateRules();
 // Start-up done
 $("boot").hidden = true;   // last line on purpose: if anything above failed to run, the warning stays visible
 </script>
